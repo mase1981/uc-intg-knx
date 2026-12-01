@@ -1,5 +1,5 @@
-ucapi>=0.7.0
-ucapi-framework>=1.9.5
+ucapi>=0.8.0
+ucapi-framework>=1.10.0
 xknx>=3.6.0,<4
 xknxproject>=3.7.0
 pyyaml>=6.0
