@@ -17,7 +17,7 @@ Control your **KNX** smart-home installation directly from your Unfolded Circle 
 
 A KNX/IP gateway is a bridge to the bus - it doesn't store your device list. That information lives in your **ETS project**, so you import it once (three easy ways, below) and the integration turns it into proper Unfolded Circle entities:
 
-- **💡 Lights** - on/off, dimming, colour and colour-temperature (as defined in your project).
+- **💡 Lights** - on/off, dimming, colour, colour-temperature and RGBW (DPT 251.600) with the colour picker (as defined in your project).
 - **🔌 Switches** - lights, sockets, and any on/off actuator.
 - **🪟 Covers** - blinds/shutters with open/close/stop and position/tilt.
 - **🌡️ Climate** - KNX room thermostats (current + target temperature, on/off, heat/cool).
@@ -136,6 +136,31 @@ knx:
 ```
 
 Supported platforms: `light`, `switch`, `cover`, `climate`, `sensor`, `binary_sensor`, `scene`. The `knx:` wrapper is optional.
+
+**RGBW lights (DPT 251.600)** - add `rgbw_address` to get the colour picker, dimming and the dedicated white channel. Feedback is optional; use whichever your actuator provides:
+
+```yaml
+knx:
+  light:
+    - name: "RGBW with combined feedback"
+      address: "1/1/1"
+      state_address: "1/1/2"
+      rgbw_address: "1/1/3"
+      rgbw_state_address: "1/1/4"
+    - name: "RGBW with separate hue/saturation/brightness feedback"
+      address: "1/1/164"
+      state_address: "1/1/165"
+      rgbw_address: "1/1/172"
+      hue_state_address: "1/1/169"
+      saturation_state_address: "1/1/170"
+      brightness_state_address: "1/1/171"
+    - name: "RGBW without colour feedback"
+      address: "1/1/10"
+      state_address: "1/1/11"
+      rgbw_address: "1/1/12"
+```
+
+Without colour feedback the last commanded colour and brightness are kept in the integration. Brightness is sent inside the RGBW telegram unless you also configure a `brightness_address`.
 
 ### Method C - ETS `.knxproj` (richest, Docker/URL)
 

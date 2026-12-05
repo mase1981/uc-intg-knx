@@ -139,6 +139,8 @@ class KnxDevice(ExternalClientDevice):
                         group_address_brightness_state=_ga(item, "brightness_state_address"),
                         group_address_color=_ga(item, "color_address"),
                         group_address_color_state=_ga(item, "color_state_address"),
+                        group_address_rgbw=_ga(item, "rgbw_address"),
+                        group_address_rgbw_state=_ga(item, "rgbw_state_address"),
                         group_address_hue=_ga(item, "hue_address"),
                         group_address_hue_state=_ga(item, "hue_state_address"),
                         group_address_saturation=_ga(item, "saturation_address"),
