@@ -1,7 +1,12 @@
-"""KNX light entity (on/off, dimming, color, color temperature).
+"""KNX light entity (on/off, dimming, color, color temperature, RGBW).
 
 Value mapping: brightness 0-255 both sides; hue 0-360, saturation 0-100 both
 sides; UC color_temperature (0-255) is mapped linearly to the Kelvin range.
+
+A light with an ``rgbw_address`` (DPT 251.600) is driven from UC hue, saturation
+and brightness through ``uc_intg_knx.rgbw``. Its colour is read back from, in
+order: dedicated hue/saturation/brightness feedback addresses, combined RGBW
+feedback, or the last commanded values.
 """
 
 import logging
@@ -13,6 +18,7 @@ from ucapi_framework import LightEntity
 from uc_intg_knx.config import KnxConfig
 from uc_intg_knx.device import DEFAULT_MAX_KELVIN, DEFAULT_MIN_KELVIN, KnxDevice
 from uc_intg_knx.knx_import import TYPE_LIGHT
+from uc_intg_knx.rgbw import hsv_to_rgbw, rgbw_to_hsv
 
 _LOG = logging.getLogger(__name__)
 
@@ -24,11 +30,21 @@ class KnxLight(LightEntity):
         self._has_switch = bool(item.get("address"))
         self._min_kelvin = int(item.get("min_kelvin", DEFAULT_MIN_KELVIN))
         self._max_kelvin = int(item.get("max_kelvin", DEFAULT_MAX_KELVIN))
+        self._rgbw = bool(item.get("rgbw_address"))
+        self._has_brightness_address = bool(item.get("brightness_address"))
+        self._hue = 0.0
+        self._sat = 0.0
+        self._bri = 255
+        self._on: bool | None = None
 
         features = [light.Features.ON_OFF, light.Features.TOGGLE]
-        if item.get("brightness_address"):
+        if item.get("brightness_address") or self._rgbw:
             features.append(light.Features.DIM)
-        if (item.get("hue_address") and item.get("saturation_address")) or item.get("color_address"):
+        if (
+            (item.get("hue_address") and item.get("saturation_address"))
+            or item.get("color_address")
+            or self._rgbw
+        ):
             features.append(light.Features.COLOR)
         if item.get("color_temperature_address"):
             features.append(light.Features.COLOR_TEMPERATURE)
@@ -58,6 +74,9 @@ class KnxLight(LightEntity):
         if xdev is None:
             self.update({light.Attributes.STATE: light.States.UNKNOWN})
             return
+        if self._rgbw:
+            self._sync_rgbw(xdev)
+            return
         on = xdev.state
         if on is None and xdev.current_brightness is not None:
             on = xdev.current_brightness > 0
@@ -77,12 +96,111 @@ class KnxLight(LightEntity):
             attrs[light.Attributes.COLOR_TEMPERATURE] = self._k2uc(int(xdev.current_color_temperature))
         self.update(attrs)
 
+    def _effective_on(self, xdev: Any) -> bool | None:
+        on = xdev.state
+        if on is None and xdev.current_brightness is not None:
+            on = xdev.current_brightness > 0
+        return self._on if on is None else on
+
+    def _read_feedback(self, xdev: Any) -> int | None:
+        """Fold KNX feedback into the retained colour; returns the fed-back brightness."""
+        hue, sat, bri = xdev.hue.value, xdev.saturation.value, xdev.current_brightness
+        if xdev.rgbw.initialized:
+            color, white = xdev.current_color
+            if color is not None:
+                rgbw_hue, rgbw_sat, rgbw_bri = rgbw_to_hsv(*color, white or 0)
+                if rgbw_bri > 0:
+                    hue = rgbw_hue if hue is None else hue
+                    sat = rgbw_sat if sat is None else sat
+                bri = rgbw_bri if bri is None else bri
+        if hue is not None:
+            self._hue = float(hue)
+        if sat is not None:
+            self._sat = float(sat)
+        if bri:
+            self._bri = int(bri)
+        return None if bri is None else int(bri)
+
+    def _sync_rgbw(self, xdev: Any) -> None:
+        fed_bri = self._read_feedback(xdev)
+        on = self._effective_on(xdev)
+        if on is None:
+            self.update({light.Attributes.STATE: light.States.UNKNOWN})
+            return
+        if fed_bri is not None:
+            brightness = fed_bri
+        else:
+            brightness = self._bri if on else 0
+        self.update({
+            light.Attributes.STATE: light.States.ON if on else light.States.OFF,
+            light.Attributes.BRIGHTNESS: brightness,
+            light.Attributes.HUE: round(self._hue),
+            light.Attributes.SATURATION: round(self._sat),
+        })
+
+    async def _send_rgbw(self, xdev: Any, hue: float, sat: float, brightness: int) -> None:
+        red, green, blue, white = hsv_to_rgbw(hue, sat, brightness)
+        await xdev.set_color((red, green, blue), white)
+
+    async def _rgbw_off(self, xdev: Any) -> None:
+        if self._has_switch:
+            await xdev.set_off()
+        else:
+            await xdev.set_color((0, 0, 0), 0)
+        self._on = False
+
+    async def _rgbw_on(self, xdev: Any, params: dict) -> None:
+        if "color_temperature" in params and xdev.supports_color_temperature:
+            await xdev.set_color_temperature(self._uc2k(int(params["color_temperature"])))
+        self._read_feedback(xdev)
+        wants_color = "hue" in params or "saturation" in params
+        wants_brightness = "brightness" in params
+        if wants_brightness and int(params["brightness"]) <= 0:
+            await self._rgbw_off(xdev)
+            return
+        hue = float(params.get("hue", self._hue))
+        sat = float(params.get("saturation", self._sat))
+        bri = int(params["brightness"]) if wants_brightness else self._bri
+        if not (wants_color or wants_brightness):
+            if self._has_switch:
+                await xdev.set_on()
+            else:
+                await self._send_rgbw(xdev, hue, sat, bri)
+        else:
+            if self._has_switch and self._effective_on(xdev) is not True:
+                await xdev.set_on()
+            if self._has_brightness_address:
+                if wants_color:
+                    await self._send_rgbw(xdev, hue, sat, 255)
+                if wants_brightness:
+                    await xdev.set_brightness(bri)
+            else:
+                await self._send_rgbw(xdev, hue, sat, bri)
+        self._hue, self._sat, self._bri, self._on = hue, sat, bri, True
+
+    async def _handle_rgbw_command(self, xdev: Any, cmd_id: str, params: dict) -> StatusCodes:
+        if cmd_id == light.Commands.OFF:
+            await self._rgbw_off(xdev)
+        elif cmd_id == light.Commands.TOGGLE:
+            if self._effective_on(xdev):
+                await self._rgbw_off(xdev)
+            else:
+                await self._rgbw_on(xdev, {})
+        elif cmd_id == light.Commands.ON:
+            await self._rgbw_on(xdev, params)
+        else:
+            return StatusCodes.NOT_IMPLEMENTED
+        await self.sync_state()
+        return StatusCodes.OK
+
     async def _handle_command(self, entity: Any, cmd_id: str, params: dict | None = None, *_a: Any) -> StatusCodes:
         xdev = self._device.xknx_device(self._index)
         if xdev is None:
             return StatusCodes.SERVER_ERROR
         params = params or {}
         try:
+            if self._rgbw:
+                return await self._handle_rgbw_command(xdev, cmd_id, params)
             if cmd_id == light.Commands.OFF:
                 await (xdev.set_off() if self._has_switch else xdev.set_brightness(0))
                 return StatusCodes.OK

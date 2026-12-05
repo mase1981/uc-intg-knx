@@ -126,6 +126,8 @@ def _entity_from_single(row: _Row) -> dict | None:
         if _is_status(n) or any(k in n for k in _TEMP_KW):
             return {"type": TYPE_SENSOR, "name": name, "state_address": addr, "value_type": _value_type(main, sub)}
         return {"type": TYPE_LIGHT, "name": name, "brightness_address": addr}
+    if main == 251 and sub == 600 and not _is_status(n):
+        return {"type": TYPE_LIGHT, "name": name, "rgbw_address": addr}
     if main == 3:
         return {"type": TYPE_COVER, "name": name, "move_long_address": addr}
     if main == 1:
@@ -171,6 +173,16 @@ def _entity_from_group(name: str, rows: list[_Row]) -> dict | None:
             "stop_address": pick(lambda r: r.main == 1 and r.sub in (7, 10)),
             "position_address": pick(lambda r: r.main == 5 and not _is_status(r.name)),
             "position_state_address": pick(lambda r: r.main == 5 and _is_status(r.name)),
+        }
+    if any(r.main == 251 and r.sub == 600 for r in rows):
+        return {
+            "type": TYPE_LIGHT, "name": name,
+            "address": pick(lambda r: r.main == 1 and not _is_status(r.name)),
+            "state_address": pick(lambda r: r.main == 1 and _is_status(r.name)),
+            "brightness_address": pick(lambda r: r.main == 5 and not _is_status(r.name)),
+            "brightness_state_address": pick(lambda r: r.main == 5 and _is_status(r.name)),
+            "rgbw_address": pick(lambda r: r.main == 251 and r.sub == 600 and not _is_status(r.name)),
+            "rgbw_state_address": pick(lambda r: r.main == 251 and r.sub == 600 and _is_status(r.name)),
         }
     if 5 in mains:
         return {
@@ -247,7 +259,8 @@ _YAML_ALLOWED = {
     TYPE_LIGHT: ("address", "state_address", "brightness_address", "brightness_state_address",
                  "color_address", "color_state_address", "color_temperature_address",
                  "color_temperature_state_address", "hue_address", "hue_state_address",
-                 "saturation_address", "saturation_state_address", "min_kelvin", "max_kelvin"),
+                 "saturation_address", "saturation_state_address", "rgbw_address",
+                 "rgbw_state_address", "min_kelvin", "max_kelvin"),
     TYPE_COVER: ("move_long_address", "move_short_address", "stop_address", "position_address",
                  "position_state_address", "angle_address", "angle_state_address",
                  "travelling_time_down", "travelling_time_up", "invert_updown",
@@ -323,7 +336,7 @@ def _finalize(entities) -> list[dict]:
 
 _PRIMARY = {
     TYPE_SWITCH: ("address",),
-    TYPE_LIGHT: ("address", "brightness_address"),
+    TYPE_LIGHT: ("address", "brightness_address", "rgbw_address"),
     TYPE_COVER: ("move_long_address", "position_address"),
     TYPE_CLIMATE: ("temperature_address", "target_temperature_address"),
     TYPE_SENSOR: ("state_address",),
